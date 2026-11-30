@@ -57,7 +57,7 @@ function backoffMs(attempt, baseDelayMs) {
  * @param {string} o.apiKey      only passed through to provider.send
  * @param {string} o.model
  * @param {Array}  o.steps       see steps.js
- * @param {object} o.config      { prompt, system } (available to steps as ctx.config)
+ * @param {object} o.config      { prompt, system, categories } (available to steps as ctx.config)
  * @param {object} o.params      { temperature, effort, maxTokens } (null = not sent)
  * @param {number} o.runs
  * @param {number} o.concurrency
@@ -126,7 +126,19 @@ export async function runBatch(o) {
     });
   }
 
-  function rowFor(runId, step, request, extra) {
+  // Only parameters the model accepts are sent; the row records exactly those.
+  function sentParams(p) {
+    const caps = provider.models?.find((m) => m.id === model)?.supports;
+    if (!caps) return p;
+    return {
+      ...p,
+      temperature: caps.temperature ? p.temperature : null,
+      effort: caps.effort ? p.effort : null,
+    };
+  }
+
+  function rowFor(runId, step, request, stepParams, extra) {
+    const sent = sentParams(stepParams);
     return makeRow({
       batch_id: batchId,
       run_id: runId,
@@ -134,11 +146,11 @@ export async function runBatch(o) {
       step_type: step.type,
       provider: provider.id,
       model,
-      temperature: params.temperature,
-      effort: params.effort,
-      max_tokens: params.maxTokens,
-      system: request.system || null,
-      input: request.input,
+      temperature: sent.temperature,
+      effort: sent.effort,
+      max_tokens: sent.maxTokens,
+      system: request?.system || null,
+      input: request?.input ?? null,
       timestamp: new Date().toISOString(),
       ...extra,
     });
@@ -146,7 +158,18 @@ export async function runBatch(o) {
 
   /** Returns a row, or null if the step never got a result (stopped before or during the call). */
   async function runStep(runId, step, ctx) {
-    const request = step.buildRequest(ctx);
+    const plan = step.prepare(ctx);
+
+    // Steps that need no API call (e.g. an answer that exactly matches a category).
+    if (plan.local) {
+      return rowFor(runId, step, null, { temperature: null, effort: null, maxTokens: null }, {
+        attempts: 0,
+        ...plan.local.fields,
+      });
+    }
+
+    const request = plan.request;
+    const stepParams = { ...params, ...plan.params };
     let attempts = 0;
     let lastError = null;
 
@@ -154,7 +177,11 @@ export async function runBatch(o) {
       if (state.stopReason) {
         // Stopped while waiting for a retry: keep the failed attempts visible.
         return attempts > 0
-          ? rowFor(runId, step, request, { attempts, error: `${lastError} (not retried: ${state.stopReason})` })
+          ? rowFor(runId, step, request, stepParams, {
+            attempts,
+            error: `${lastError} (not retried: ${state.stopReason})`,
+            ...step.onError?.(),
+          })
           : null;
       }
       if (state.callsUsed >= LIMITS.maxCallsPerBatch) {
@@ -170,17 +197,18 @@ export async function runBatch(o) {
 
       try {
         const res = await provider.send({
-          apiKey, model, system: request.system, input: request.input, params, signal: requests.signal,
+          apiKey, model, system: request.system, input: request.input, params: stepParams, signal: requests.signal,
         });
         state.inFlight--;
         state.consecutiveFailures = 0;
-        return rowFor(runId, step, request, {
+        return rowFor(runId, step, request, stepParams, {
           output: res.output,
           stop_reason: res.stopReason,
           attempts,
           latency_ms: Math.round(performance.now() - t0),
           input_tokens: res.usage?.inputTokens,
           output_tokens: res.usage?.outputTokens,
+          ...step.parse?.(res.output, ctx),
         });
       } catch (err) {
         state.inFlight--;
@@ -203,10 +231,11 @@ export async function runBatch(o) {
         if (state.consecutiveFailures >= LIMITS.maxConsecutiveFailures) {
           stop(STOP_REASONS.FAILURES, `${LIMITS.maxConsecutiveFailures} failed steps in a row. Last error: ${verdict.message}`);
         }
-        return rowFor(runId, step, request, {
+        return rowFor(runId, step, request, stepParams, {
           attempts,
           latency_ms: Math.round(performance.now() - t0),
           error: verdict.message,
+          ...step.onError?.(),
         });
       }
     }

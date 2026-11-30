@@ -2,11 +2,11 @@
 
 import { providers, getProvider } from './providers/index.js';
 import { runBatch, LIMITS, STOP_REASONS } from './runner.js';
-import { buildSteps } from './steps.js';
-import { toCSV, toJSON, download } from './results.js';
+import { buildSteps, parseCategories, NA, MAX_CATEGORIES, MAX_CATEGORY_LENGTH } from './steps.js';
+import { toCSV, toJSON, download, summarizeRuns, isEmptyAnswer, RUN_COLUMNS } from './results.js';
+import { distribution } from './stats.js';
 
-const APP_VERSION = '0.1.0';
-const TABLE_MAX_ROWS = 200; // the page shows the newest rows; exports contain all
+const APP_VERSION = '0.2.0';
 // Rough multipliers for the time estimate: more effort = more thinking = slower.
 const EFFORT_TIME_FACTOR = { low: 1, medium: 1.6, high: 2.5 };
 
@@ -21,6 +21,7 @@ const el = {
   clearKey: $('clear-key'),
   prompt: $('prompt'),
   system: $('system'),
+  categories: $('categories'),
   runs: $('runs'),
   runsRange: $('runs-range'),
   runsHint: $('runs-hint'),
@@ -28,7 +29,6 @@ const el = {
   effort: $('effort'),
   temperatureField: $('temperature-field'),
   temperature: $('temperature'),
-  paramHint: $('param-hint'),
   concurrency: $('concurrency'),
   maxTokens: $('max-tokens'),
   estimate: $('estimate'),
@@ -39,17 +39,22 @@ const el = {
   progress: $('progress'),
   statusLine: $('status-line'),
   stopMessage: $('stop-message'),
+  statsCard: $('stats-card'),
+  statsNote: $('stats-note'),
+  chart: $('chart'),
+  copyStats: $('copy-stats'),
+  copyStatus: $('copy-status'),
   resultsCard: $('results-card'),
   exportCsv: $('export-csv'),
   exportJson: $('export-json'),
   csvDelimiter: $('csv-delimiter'),
-  tableNote: $('table-note'),
   rows: $('rows'),
 };
 
 // State of the current / last batch. The API key is deliberately NOT stored here.
 let rows = [];
 let meta = null;
+let batchCategories = [];
 let abortController = null;
 let running = false;
 let renderQueued = false;
@@ -79,13 +84,10 @@ function onProviderChange() {
 }
 
 function onModelChange() {
+  // Show only the parameters this model accepts. Each one has its own explanation.
   const caps = currentModel().supports;
   el.effortField.hidden = !caps.effort;
   el.temperatureField.hidden = !caps.temperature;
-  el.paramHint.textContent = caps.temperature
-    ? ''
-    : 'This model does not accept temperature, so it always samples at its default. Effort controls how much it thinks.';
-  el.paramHint.hidden = !el.paramHint.textContent;
   updateEstimate();
 }
 
@@ -122,10 +124,11 @@ function formatDuration(ms) {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 }
 
-function estimateMs(runs, concurrency) {
+function estimateMs(runs, concurrency, withCategories) {
   const model = currentModel();
   const factor = model.supports.effort ? EFFORT_TIME_FACTOR[el.effort.value] ?? 1 : 1;
-  return Math.ceil(runs / concurrency) * model.typicalLatencyMs * factor;
+  // Sorting calls are short; assume they add about half a call per run.
+  return Math.ceil(runs / concurrency) * model.typicalLatencyMs * factor * (withCategories ? 1.5 : 1);
 }
 
 function updateEstimate() {
@@ -135,9 +138,16 @@ function updateEstimate() {
     el.estimate.textContent = 'Enter valid numbers to see an estimate.';
     return;
   }
-  el.estimate.textContent =
-    `${runs} API calls (more if retries are needed, at most ${LIMITS.maxCallsPerBatch}). ` +
-    `Rough time: about ${formatDuration(estimateMs(runs, concurrency))}.`;
+  const withCategories = parseCategories(el.categories.value).length > 0;
+  const calls = withCategories
+    ? `${runs} to ${runs * 2} API calls (one per run, plus one to sort each answer that is not exactly a category)`
+    : `${runs} API calls`;
+  let text = `${calls}, more if retries are needed. Limit: ${LIMITS.maxCallsPerBatch} per batch. ` +
+    `Rough time: about ${formatDuration(estimateMs(runs, concurrency, withCategories))}.`;
+  if (withCategories && runs * 2 > LIMITS.maxCallsPerBatch) {
+    text += ` If every answer needs a sorting call, the limit is reached after about ${Math.floor(LIMITS.maxCallsPerBatch / 2)} runs.`;
+  }
+  el.estimate.textContent = text;
 }
 
 // ---------- Validation ----------
@@ -149,6 +159,7 @@ function readSettings() {
     model: model.id,
     prompt: el.prompt.value,
     system: el.system.value.trim() ? el.system.value : null,
+    categories: parseCategories(el.categories.value),
     runs: Number(el.runs.value),
     concurrency: Number(el.concurrency.value),
     temperature: model.supports.temperature ? Number(el.temperature.value) : null,
@@ -158,6 +169,8 @@ function readSettings() {
   const errors = [];
   if (!el.apiKey.value.trim()) errors.push('Enter an API key.');
   if (!s.prompt.trim()) errors.push('Enter a prompt.');
+  if (s.categories.length - 1 > MAX_CATEGORIES) errors.push(`At most ${MAX_CATEGORIES} categories.`);
+  if (s.categories.some((c) => c.length > MAX_CATEGORY_LENGTH)) errors.push(`Categories can have at most ${MAX_CATEGORY_LENGTH} characters.`);
   if (!Number.isInteger(s.runs) || s.runs < 1 || s.runs > LIMITS.maxRuns) errors.push(`Runs must be 1 to ${LIMITS.maxRuns}.`);
   if (!Number.isInteger(s.concurrency) || s.concurrency < 1 || s.concurrency > LIMITS.maxConcurrency) errors.push(`Parallel requests must be 1 to ${LIMITS.maxConcurrency}.`);
   if (!Number.isInteger(s.maxTokens) || s.maxTokens < 16 || s.maxTokens > 64000) errors.push('Max tokens must be 16 to 64000.');
@@ -177,6 +190,7 @@ async function start() {
   if (errors.length) return;
 
   rows = [];
+  batchCategories = settings.categories;
   meta = {
     app: 'llm-batch-playground',
     app_version: APP_VERSION,
@@ -190,6 +204,7 @@ async function start() {
       model: settings.model,
       prompt: settings.prompt,
       system: settings.system,
+      categories: settings.categories,
       runs: settings.runs,
       concurrency: settings.concurrency,
       temperature: settings.temperature,
@@ -200,10 +215,10 @@ async function start() {
     limits: LIMITS,
   };
   setRunning(true);
-  renderTable();
+  render();
 
   abortController = new AbortController();
-  const preEstimate = estimateMs(settings.runs, settings.concurrency);
+  const preEstimate = estimateMs(settings.runs, settings.concurrency, settings.categories.length > 0);
 
   try {
     const result = await runBatch({
@@ -211,7 +226,7 @@ async function start() {
       apiKey: el.apiKey.value.trim(), // read once, passed through, never stored
       model: settings.model,
       steps: buildSteps(settings),
-      config: { prompt: settings.prompt, system: settings.system },
+      config: { prompt: settings.prompt, system: settings.system, categories: settings.categories },
       params: { temperature: settings.temperature, effort: settings.effort, maxTokens: settings.maxTokens },
       runs: settings.runs,
       concurrency: settings.concurrency,
@@ -234,7 +249,7 @@ async function start() {
     if (el.clearKey.checked) el.apiKey.value = '';
     abortController = null;
     setRunning(false);
-    renderTable();
+    render();
   }
 }
 
@@ -269,7 +284,7 @@ function showProgress(p, preEstimate) {
 const STOP_TEXT = {
   [STOP_REASONS.COMPLETED]: (r) => `Finished: ${r.completedRuns} runs done.`,
   [STOP_REASONS.ABORTED]: (r) => `Stopped by you after ${r.completedRuns} runs. Results so far are kept below.`,
-  [STOP_REASONS.CALL_LIMIT]: (r) => `Stopped after ${r.completedRuns} runs: the limit of ${LIMITS.maxCallsPerBatch} API calls per batch was reached (retries count too). Results so far are kept below.`,
+  [STOP_REASONS.CALL_LIMIT]: (r) => `Stopped after ${r.completedRuns} runs: the limit of ${LIMITS.maxCallsPerBatch} API calls per batch was reached (retries and sorting calls count too). Results so far are kept below.`,
   [STOP_REASONS.FAILURES]: (r) => `Stopped after ${r.completedRuns} runs: ${LIMITS.maxConsecutiveFailures} failures in a row. ${r.stopMessage.replace(/^.*?Last error: /, 'Last error: ')} Results so far are kept below.`,
   [STOP_REASONS.FATAL]: (r) => `Stopped: the API rejected the request (${r.stopMessage}). It would fail the same way for every run, so the batch was stopped. Check key, model and settings.`,
 };
@@ -279,51 +294,118 @@ function showFinished(result) {
   el.stopMessage.className = result.stopReason === STOP_REASONS.COMPLETED && result.failedRuns === 0 ? 'ok' : 'bad';
 }
 
-// ---------- Results table ----------
+// ---------- Results: table and chart ----------
 
 function queueRender() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; renderTable(); });
+  requestAnimationFrame(() => { renderQueued = false; render(); });
 }
 
+// textContent, never innerHTML: model output is untrusted and must not become HTML.
 function cell(text, className) {
   const td = document.createElement('td');
   if (className) td.className = className;
-  // textContent, never innerHTML: model output is untrusted and must not become HTML.
-  if (className === 'output') {
-    const div = document.createElement('div');
-    div.textContent = text ?? '';
-    td.append(div);
-  } else {
-    td.textContent = text ?? '';
-  }
+  td.textContent = text ?? '';
   return td;
 }
 
-function renderTable() {
-  el.resultsCard.hidden = rows.length === 0;
-  const newest = rows.slice(-TABLE_MAX_ROWS).reverse();
-  el.rows.replaceChildren(...newest.map((r) => {
+function answerCell(text) {
+  const td = document.createElement('td');
+  td.className = 'output';
+  const div = document.createElement('div');
+  if (isEmptyAnswer(text)) {
+    div.textContent = NA;
+    div.className = 'na';
+    div.title = 'The model returned no text. See the stop reason.';
+  } else {
+    div.textContent = text;
+  }
+  td.append(div);
+  return td;
+}
+
+function render() {
+  const runs = summarizeRuns(rows, { categories: batchCategories });
+  el.resultsCard.hidden = runs.length === 0;
+  el.statsCard.hidden = runs.length === 0;
+  renderTable(runs);
+  renderChart(runs);
+}
+
+function renderTable(runs) {
+  el.rows.closest('table').classList.toggle('no-categories', batchCategories.length === 0);
+  // Sorted by run number. Runs that are still waiting simply appear when they finish.
+  el.rows.replaceChildren(...runs.map((r) => {
     const tr = document.createElement('tr');
-    tr.append(
-      cell(r.run_id, 'num'),
-      cell(r.output, 'output'),
-      cell(r.stop_reason),
-      cell(r.attempts, 'num'),
-      cell(r.latency_ms != null ? `${(r.latency_ms / 1000).toFixed(1)} s` : '', 'num'),
-      cell(r.error, 'err'),
-    );
+    const category = cell(r.category, 'cat-col');
+    if (r.category === NA) category.classList.add('na');
+    tr.append(cell(r.run_id, 'num'), answerCell(r.answer), category, cell(r.stop_reason), cell(r.error, 'err'));
     return tr;
   }));
-  el.tableNote.textContent = rows.length > TABLE_MAX_ROWS
-    ? `Showing the newest ${TABLE_MAX_ROWS} of ${rows.length} rows. The exports contain all rows.`
-    : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}, newest first. Exports are sorted by run.`;
+}
+
+const percent = (x) => x.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 });
+
+function renderChart(runs) {
+  const dist = distribution(runs, { categories: batchCategories });
+  el.statsNote.textContent = dist.mode === 'categories'
+    ? `${dist.n} runs, sorted into your categories.`
+    : `${dist.n} runs, grouped by identical answers (ignoring case and punctuation): ${dist.distinct} different. Define answer categories to group similar answers.`;
+
+  el.chart.replaceChildren(...dist.items.map((it) => {
+    const row = document.createElement('div');
+    row.className = 'bar-row' + (it.isNA ? ' na' : '');
+    const label = document.createElement('div');
+    label.className = 'bar-label';
+    label.textContent = it.label;
+    label.title = it.label;
+    const track = document.createElement('div');
+    track.className = 'bar-track';
+    track.title = `95 % range: ${percent(it.low)} to ${percent(it.high)}`;
+    const fill = document.createElement('div');
+    fill.className = 'bar-fill';
+    fill.style.width = `${it.share * 100}%`;
+    const ci = document.createElement('div');
+    ci.className = 'bar-ci';
+    ci.style.left = `${it.low * 100}%`;
+    ci.style.width = `${(it.high - it.low) * 100}%`;
+    track.append(fill, ci);
+    const value = document.createElement('div');
+    value.className = 'bar-value';
+    value.textContent = `${it.count} (${percent(it.share)})`;
+    row.append(label, track, value);
+    return row;
+  }));
+}
+
+/** Tab-separated table: pastes into Excel as cells, numbers in the viewer's locale. */
+function statsAsTSV() {
+  const runs = summarizeRuns(rows, { categories: batchCategories });
+  const dist = distribution(runs, { categories: batchCategories });
+  const lines = [['Category', 'Count', 'Share', '95% range from', '95% range to'].join('\t')];
+  for (const it of dist.items) {
+    lines.push([it.label.replace(/[\t\r\n]+/g, ' '), it.count, percent(it.share), percent(it.low), percent(it.high)].join('\t'));
+  }
+  lines.push(['Total', dist.n, percent(1), '', ''].join('\t'));
+  return lines.join('\n');
 }
 
 function exportName(ext) {
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
   return `llm-batch_${meta?.settings.model ?? 'results'}_${stamp}.${ext}`;
+}
+
+function exportCSV() {
+  const columns = batchCategories.length
+    ? RUN_COLUMNS
+    : RUN_COLUMNS.filter((c) => c !== 'category' && c !== 'category_method');
+  const csv = toCSV(summarizeRuns(rows, { categories: batchCategories }), {
+    columns,
+    delimiter: el.csvDelimiter.value,
+    naColumns: ['answer', 'category'],
+  });
+  download(exportName('csv'), csv, 'text/csv;charset=utf-8');
 }
 
 // ---------- Events ----------
@@ -333,16 +415,23 @@ el.provider.addEventListener('change', onProviderChange);
 el.model.addEventListener('change', onModelChange);
 el.effort.addEventListener('change', updateEstimate);
 el.concurrency.addEventListener('input', updateEstimate);
+el.categories.addEventListener('input', updateEstimate);
 el.runs.addEventListener('input', () => onRunsInput(el.runs));
 el.runs.addEventListener('change', onRunsChange);
 el.runsRange.addEventListener('input', () => onRunsInput(el.runsRange));
 el.start.addEventListener('click', start);
 el.stop.addEventListener('click', () => abortController?.abort());
-el.exportCsv.addEventListener('click', () => {
-  download(exportName('csv'), toCSV(rows, { delimiter: el.csvDelimiter.value }), 'text/csv;charset=utf-8');
-});
+el.exportCsv.addEventListener('click', exportCSV);
 el.exportJson.addEventListener('click', () => {
   download(exportName('json'), toJSON(meta, rows), 'application/json');
+});
+el.copyStats.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(statsAsTSV());
+    el.copyStatus.textContent = 'Copied. Paste it into Excel.';
+  } catch {
+    el.copyStatus.textContent = 'Copying is blocked by the browser. Use the CSV export instead.';
+  }
 });
 
 // Warn before closing the tab while a batch runs: the results would be lost.

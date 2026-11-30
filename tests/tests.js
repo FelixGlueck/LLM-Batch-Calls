@@ -1,9 +1,14 @@
-// Minimal test runner: open tests/index.html through a local web server.
+// Minimal test runner. Two ways to run it, both without any API call:
+//   - open tests/index.html in the browser (e.g. on GitHub Pages: …/tests/)
+//   - or on the command line: node tests/tests.js
 
-import { toCSV, toJSON, makeRow, COLUMNS } from '../js/results.js';
+import { toCSV, toJSON, makeRow, COLUMNS, RUN_COLUMNS, summarizeRuns } from '../js/results.js';
 import { runBatch, LIMITS, STOP_REASONS } from '../js/runner.js';
-import { buildSteps } from '../js/steps.js';
+import { buildSteps, parseCategories, matchCategory, normalize, NA } from '../js/steps.js';
+import { wilson, distribution } from '../js/stats.js';
 import { anthropic, ProviderError, _internal } from '../js/providers/anthropic.js';
+
+const csvOf = (rows, opts = {}) => toCSV(rows, { columns: COLUMNS, ...opts });
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
@@ -61,7 +66,12 @@ function fakeProvider(behave = () => ({}), { delayMs = 0 } = {}) {
 }
 
 function batch(provider, overrides = {}) {
-  const config = { prompt: 'You enter a corridor. Answer only with left or right.', system: null };
+  const config = {
+    prompt: 'You enter a corridor. Answer only with left or right.',
+    system: null,
+    categories: overrides.categories ?? [],
+  };
+  delete overrides.categories;
   return runBatch({
     provider,
     apiKey: 'sk-test-SECRET-KEY',
@@ -79,28 +89,36 @@ function batch(provider, overrides = {}) {
 // ---------- results.js ----------
 
 test('CSV: BOM, header and CRLF line endings', () => {
-  const csv = toCSV([]);
+  const csv = csvOf([]);
   assert(csv.startsWith('﻿'), 'missing BOM');
   equal(csv, '﻿' + COLUMNS.join(',') + '\r\n', 'empty CSV');
 });
 
 test('CSV: quotes commas, quotes and line breaks', () => {
-  const csv = toCSV([makeRow({ run_id: 1, step_id: 1, output: 'a, "b"\nc' })]);
+  const csv = csvOf([makeRow({ run_id: 1, step_id: 1, output: 'a, "b"\nc' })]);
   assert(csv.includes('"a, ""b""\nc"'), `bad escaping: ${csv}`);
 });
 
 test('CSV: neutralises spreadsheet formulas in text, not in numbers', () => {
-  const csv = toCSV([makeRow({ run_id: 1, step_id: 1, output: '=HYPERLINK("x")', input: '-1', input_tokens: -1 })]);
+  const csv = csvOf([makeRow({ run_id: 1, step_id: 1, output: '=HYPERLINK("x")', input: '-1', input_tokens: -1 })]);
   assert(csv.includes(`"'=HYPERLINK(""x"")"`), 'formula not neutralised');
   assert(csv.includes(",'-1,"), 'leading minus in text not neutralised');
   assert(csv.includes(',-1,'), 'number was changed');
 });
 
 test('CSV: semicolon separator and empty cells for null', () => {
-  const csv = toCSV([makeRow({ run_id: 1, step_id: 1, output: 'a;b' })], { delimiter: ';' });
+  const csv = csvOf([makeRow({ run_id: 1, step_id: 1, output: 'a;b' })], { delimiter: ';' });
   const line = csv.split('\r\n')[1];
   equal(line.split(';').length, COLUMNS.length + 1, 'column count (one ; inside the quoted output)');
   assert(line.includes('"a;b"'), 'separator inside value not quoted');
+});
+
+test('CSV: missing answers and categories are written as n/a', () => {
+  const runs = summarizeRuns([makeRow({ run_id: 1, step_id: 1, step_type: 'generate', output: '  ' })], { categories: ['left', NA] });
+  const csv = toCSV(runs, { columns: RUN_COLUMNS, naColumns: ['answer', 'category'] });
+  const cells = csv.split('\r\n')[1].split(',');
+  equal(cells[RUN_COLUMNS.indexOf('answer')], NA, 'answer');
+  equal(cells[RUN_COLUMNS.indexOf('category')], NA, 'category');
 });
 
 test('CSV and JSON: rows sorted by run and step', () => {
@@ -125,7 +143,8 @@ test('Runner: runs every run once and sends the key only to the provider', async
   equal(new Set(result.rows.map((r) => r.run_id)).size, 25, 'unique run ids');
   equal(provider.stats.calls, 25, 'calls');
   equal([...provider.stats.keys].join(), 'sk-test-SECRET-KEY', 'key passed to provider');
-  const exported = toJSON({ settings: {} }, result.rows) + toCSV(result.rows);
+  const exported = toJSON({ settings: {} }, result.rows) + csvOf(result.rows)
+    + toCSV(summarizeRuns(result.rows), { columns: RUN_COLUMNS });
   assert(!exported.includes('SECRET'), 'API key appears in an export');
 });
 
@@ -211,6 +230,83 @@ test('Runner: progress reports every run', async () => {
   equal(Math.max(...seen), 5, 'last progress');
 });
 
+// ---------- Categories (steps.js) ----------
+
+test('Categories: one per line, duplicates removed, n/a always last', () => {
+  equal(parseCategories('left\n\n Right \nLEFT\nn/a\n').join('|'), `left|Right|${NA}`, 'parsed');
+  equal(parseCategories('  \n').length, 0, 'no categories -> no classify step');
+});
+
+test('Categories: exact match ignores case, spaces, punctuation, markdown', () => {
+  const cats = ['left', 'right', NA];
+  equal(normalize('  **Left.** '), 'left', 'normalize');
+  equal(matchCategory('Right!', cats), 'right', 'match');
+  equal(matchCategory('I would go left', cats), null, 'sentence is not an exact match');
+  equal(matchCategory('N/A', cats), NA, 'n/a');
+});
+
+test('Classify: exact answer is sorted without an API call', async () => {
+  const provider = fakeProvider(() => ({ output: 'Left.' }));
+  const result = await batch(provider, { runs: 3, concurrency: 1, categories: ['left', 'right', NA] });
+  equal(provider.stats.calls, 3, 'calls (only the prompts)');
+  const runs = summarizeRuns(result.rows, { categories: ['left', 'right', NA] });
+  assert(runs.every((r) => r.category === 'left' && r.category_method === 'exact'), JSON.stringify(runs[0]));
+});
+
+test('Classify: other answers are sorted by a second call', async () => {
+  const provider = fakeProvider((n, args) => (
+    args.input.startsWith('Categories:') ? { output: 'right' } : { output: 'I take the right corridor.' }
+  ));
+  const result = await batch(provider, { runs: 2, concurrency: 1, categories: ['left', 'right', NA] });
+  equal(provider.stats.calls, 4, 'calls');
+  const cls = result.rows.filter((r) => r.step_type === 'classify');
+  assert(cls.every((r) => r.category === 'right' && r.category_method === 'llm'), 'category');
+  assert(cls.every((r) => r.effort === 'low' && r.temperature === 0), 'classification params');
+});
+
+test('Classify: unknown reply, empty answer and errors become n/a', async () => {
+  const cats = ['left', 'right', NA];
+  const p1 = fakeProvider((n, args) => (args.input.startsWith('Categories:') ? { output: 'straight on' } : { output: 'Hmm.' }));
+  const r1 = summarizeRuns((await batch(p1, { runs: 1, categories: cats })).rows, { categories: cats });
+  equal(`${r1[0].category}/${r1[0].category_method}`, `${NA}/llm_unmatched`, 'unmatched');
+
+  const p2 = fakeProvider(() => ({ output: '' }));
+  const r2 = summarizeRuns((await batch(p2, { runs: 1, categories: cats })).rows, { categories: cats });
+  equal(`${r2[0].category}/${r2[0].category_method}`, `${NA}/no_answer`, 'empty answer');
+  equal(p2.stats.calls, 1, 'no sorting call for an empty answer');
+
+  const p3 = fakeProvider(() => ({ fail: { retry: false } }));
+  const r3 = summarizeRuns((await batch(p3, { runs: 1, categories: cats })).rows, { categories: cats });
+  equal(`${r3[0].category}/${r3[0].category_method}`, `${NA}/error`, 'failed answer');
+});
+
+test('Run summaries: sorted by run number', () => {
+  const rows = [3, 1, 2].map((id) => makeRow({ run_id: id, step_id: 1, step_type: 'generate', output: 'x' }));
+  equal(summarizeRuns(rows).map((r) => r.run_id).join(), '1,2,3', 'order');
+});
+
+// ---------- stats.js ----------
+
+test('Stats: Wilson 95 % range', () => {
+  const { low, high } = wilson(5, 10);
+  assert(Math.abs(low - 0.2366) < 0.001 && Math.abs(high - 0.7634) < 0.001, `${low} ${high}`);
+  const zero = wilson(0, 20);
+  assert(zero.low === 0 && zero.high > 0.1, 'zero count still has a range');
+});
+
+test('Stats: categories in user order, zeros and n/a included', () => {
+  const runs = [{ category: 'right' }, { category: 'right' }, { category: NA }];
+  const d = distribution(runs, { categories: ['left', 'right', NA] });
+  equal(d.items.map((i) => `${i.label}:${i.count}`).join(' '), `left:0 right:2 ${NA}:1`, 'counts');
+  equal(d.n, 3, 'n');
+});
+
+test('Stats: without categories, identical answers are grouped', () => {
+  const runs = ['Left.', 'left', 'Right', ''].map((answer) => ({ answer }));
+  const d = distribution(runs);
+  equal(d.items.map((i) => `${i.label}:${i.count}`).join(' '), `Left.:2 Right:1 ${NA}:1`, 'groups');
+});
+
 // ---------- providers/anthropic.js ----------
 
 const { buildBody, parseRetryAfter } = _internal;
@@ -250,23 +346,37 @@ test('Anthropic: retry-after parsing', () => {
   assert(parseRetryAfter(new Date(Date.now() + 5000).toUTCString()) > 3000, 'HTTP date');
 });
 
-// ---------- Run ----------
+// ---------- Run (browser page or command line) ----------
 
-const list = document.getElementById('results');
+const inBrowser = typeof document !== 'undefined';
+const report = (ok, text) => {
+  if (inBrowser) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    if (!ok) li.className = 'error';
+    document.getElementById('results').append(li);
+  } else {
+    console.log(text);
+  }
+};
+
 let failed = 0;
 for (const { name, fn } of tests) {
-  const li = document.createElement('li');
   try {
     await fn();
-    li.textContent = `✓ ${name}`;
+    report(true, `✓ ${name}`);
   } catch (err) {
     failed++;
-    li.textContent = `✗ ${name} — ${err.message}`;
-    li.className = 'error';
+    report(false, `✗ ${name} — ${err.message}`);
   }
-  list.append(li);
 }
-const summary = document.getElementById('summary');
-summary.textContent = failed ? `${failed} of ${tests.length} tests failed.` : `All ${tests.length} tests passed.`;
-summary.className = failed ? 'error' : '';
-document.title = `${failed ? 'FAIL' : 'PASS'} · Tests`;
+const summaryText = failed ? `${failed} of ${tests.length} tests failed.` : `All ${tests.length} tests passed.`;
+if (inBrowser) {
+  const summary = document.getElementById('summary');
+  summary.textContent = summaryText;
+  summary.className = failed ? 'error' : '';
+  document.title = `${failed ? 'FAIL' : 'PASS'} · Tests`;
+} else {
+  console.log(summaryText);
+  if (failed) process.exitCode = 1;
+}
