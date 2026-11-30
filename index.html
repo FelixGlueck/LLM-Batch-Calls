@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Tests make no network requests at all. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+  <title>Tests · LLM Batch Playground</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../css/style.css">
+  <script type="module" src="tests.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Tests</h1>
+    <p class="lead">Runs in the browser without any framework. No API calls: the provider is faked.</p>
+    <p id="summary">Running…</p>
+    <ol id="results"></ol>
+  </main>
+</body>
+</html>

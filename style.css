@@ -1,0 +1,143 @@
+:root {
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #1c1e21;
+  --muted: #5f6670;
+  --border: #d8dce1;
+  --accent: #2f5bd3;
+  --accent-text: #ffffff;
+  --warn-bg: #fff6e0;
+  --warn-border: #e8c46a;
+  --error: #b3261e;
+  --ok: #1e7a3c;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --card: #1e2125;
+    --text: #e6e8eb;
+    --muted: #a0a7b0;
+    --border: #353a41;
+    --accent: #7c9cf5;
+    --accent-text: #0f1115;
+    --warn-bg: #352c14;
+    --warn-border: #7a6224;
+    --error: #ff8a80;
+    --ok: #7fd497;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+header, main, footer {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+header { padding-top: 32px; }
+h1 { margin: 0 0 4px; font-size: 1.6rem; }
+h2 { margin: 0 0 12px; font-size: 1.1rem; }
+.lead { margin: 0 0 20px; color: var(--muted); }
+
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset:disabled { opacity: 0.6; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+
+label { display: block; margin-bottom: 12px; font-weight: 600; font-size: 0.95rem; }
+label.check, label.inline { font-weight: 400; }
+label.inline { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+
+input, select, textarea, button {
+  font: inherit;
+  color: inherit;
+}
+
+input[type="text"], input[type="password"], input[type="number"], select, textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-weight: 400;
+}
+label.inline select { width: auto; margin: 0; }
+textarea { resize: vertical; }
+
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+@media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+
+.runs { display: flex; align-items: center; gap: 14px; }
+.runs input[type="range"] { flex: 1; accent-color: var(--accent); }
+.runs input[type="number"] { width: 110px; margin: 0; }
+
+.hint { margin: -6px 0 12px; color: var(--muted); font-size: 0.875rem; }
+.hint.warn { color: var(--error); font-weight: 600; }
+code { font-size: 0.85em; }
+a { color: var(--accent); }
+
+details { margin-bottom: 8px; }
+summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+details textarea { margin-bottom: 8px; }
+
+.notice {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 0.9rem;
+}
+
+#estimate { margin-top: 0; font-weight: 600; }
+
+.buttons, .export { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.export { margin-bottom: 12px; }
+
+button {
+  padding: 8px 18px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  cursor: pointer;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.error { color: var(--error); font-weight: 600; }
+
+#status { margin-top: 16px; }
+progress { width: 100%; height: 12px; accent-color: var(--accent); }
+#status-line { margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+#stop-message { margin: 6px 0 0; font-weight: 600; }
+#stop-message.ok { color: var(--ok); }
+#stop-message.bad { color: var(--error); }
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.output { white-space: pre-wrap; word-break: break-word; max-width: 360px; }
+td.output div { max-height: 7.5em; overflow: auto; }
+td.err { color: var(--error); word-break: break-word; }
+
+footer { color: var(--muted); font-size: 0.85rem; padding-bottom: 32px; }
