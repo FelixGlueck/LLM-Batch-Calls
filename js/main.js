@@ -1,12 +1,12 @@
 // Connects the page to the logic. Contains no provider- or API-specific code.
 
-import { providers, getProvider } from './providers/index.js';
-import { runBatch, LIMITS, STOP_REASONS } from './runner.js';
-import { buildSteps, parseCategories, NA, MAX_CATEGORIES, MAX_CATEGORY_LENGTH } from './steps.js';
-import { toCSV, toJSON, download, summarizeRuns, isEmptyAnswer, RUN_COLUMNS } from './results.js';
-import { distribution } from './stats.js';
+import { providers, getProvider } from './providers/index.js?v=0.2.1';
+import { runBatch, LIMITS, STOP_REASONS } from './runner.js?v=0.2.1';
+import { buildSteps, parseCategories, NA, MAX_CATEGORIES, MAX_CATEGORY_LENGTH } from './steps.js?v=0.2.1';
+import { toCSV, toJSON, download, summarizeRuns, isEmptyAnswer, RUN_COLUMNS } from './results.js?v=0.2.1';
+import { distribution } from './stats.js?v=0.2.1';
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 // Rough multipliers for the time estimate: more effort = more thinking = slower.
 const EFFORT_TIME_FACTOR = { low: 1, medium: 1.6, high: 2.5 };
 
@@ -50,6 +50,34 @@ const el = {
   csvDelimiter: $('csv-delimiter'),
   rows: $('rows'),
 };
+
+// ---------- Safety net: never leave the user with a silent, frozen page ----------
+
+const RELOAD_HINT = 'Reload the page with Ctrl+F5 (Cmd+Shift+R on Mac). Results you already exported are safe.';
+
+function showUnexpectedError(err) {
+  console.error(err);
+  const text = `Something went wrong: ${err?.message ?? err}. ${RELOAD_HINT}`;
+  let box = el.formError;
+  if (!box) {
+    // The page itself is not what this script expects; show the message anyway.
+    box = document.createElement('p');
+    box.className = 'error';
+    document.body.prepend(box);
+  }
+  box.textContent = text;
+  box.hidden = false;
+}
+
+window.addEventListener('error', (event) => showUnexpectedError(event.error ?? event.message));
+window.addEventListener('unhandledrejection', (event) => showUnexpectedError(event.reason));
+
+// If index.html and this script come from different versions (e.g. one of them from
+// the browser cache), some elements are missing. Say so instead of failing later.
+const missing = Object.entries(el).filter(([, node]) => !node).map(([name]) => name);
+if (missing.length) {
+  throw new Error(`the page and its script do not match (missing: ${missing.join(', ')}), probably old files in the browser cache`);
+}
 
 // State of the current / last batch. The API key is deliberately NOT stored here.
 let rows = [];
@@ -183,7 +211,22 @@ function readSettings() {
 
 // ---------- Running ----------
 
+/** Start button. Any unexpected error ends in a visible message and a usable page. */
 async function start() {
+  try {
+    await runFromForm();
+  } catch (err) {
+    showUnexpectedError(err);
+    if (el.clearKey.checked) el.apiKey.value = '';
+    if (running) {
+      abortController?.abort();
+      abortController = null;
+      setRunning(false);
+    }
+  }
+}
+
+async function runFromForm() {
   const { settings, errors } = readSettings();
   el.formError.hidden = errors.length === 0;
   el.formError.textContent = errors.join(' ');

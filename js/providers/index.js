@@ -10,7 +10,7 @@
 //     -> Promise<{ output, stopReason, usage: { inputTokens, outputTokens } }>
 //   classifyError(err) -> { retry, fatal, abort?, waitMs?, message }
 
-import { anthropic } from './anthropic.js';
+import { anthropic } from './anthropic.js?v=0.2.1';
 
 export const providers = [anthropic];
 

@@ -1,7 +1,7 @@
 // Runs a batch: n isolated runs, each a list of steps, with a worker pool.
 // Knows nothing about the UI or about a specific provider.
 
-import { makeRow } from './results.js';
+import { makeRow } from './results.js?v=0.2.1';
 
 // Hard limits. The UI uses the same values, and runBatch() checks them again,
 // so a manipulated form cannot bypass them. (Anyone can still edit this file in

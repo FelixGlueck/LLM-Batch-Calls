@@ -2,11 +2,11 @@
 //   - open tests/index.html in the browser (e.g. on GitHub Pages: …/tests/)
 //   - or on the command line: node tests/tests.js
 
-import { toCSV, toJSON, makeRow, COLUMNS, RUN_COLUMNS, summarizeRuns } from '../js/results.js';
-import { runBatch, LIMITS, STOP_REASONS } from '../js/runner.js';
-import { buildSteps, parseCategories, matchCategory, normalize, NA } from '../js/steps.js';
-import { wilson, distribution } from '../js/stats.js';
-import { anthropic, ProviderError, _internal } from '../js/providers/anthropic.js';
+import { toCSV, toJSON, makeRow, COLUMNS, RUN_COLUMNS, summarizeRuns } from '../js/results.js?v=0.2.1';
+import { runBatch, LIMITS, STOP_REASONS } from '../js/runner.js?v=0.2.1';
+import { buildSteps, parseCategories, matchCategory, normalize, NA } from '../js/steps.js?v=0.2.1';
+import { wilson, distribution } from '../js/stats.js?v=0.2.1';
+import { anthropic, ProviderError, _internal } from '../js/providers/anthropic.js?v=0.2.1';
 
 const csvOf = (rows, opts = {}) => toCSV(rows, { columns: COLUMNS, ...opts });
 
@@ -346,9 +346,34 @@ test('Anthropic: retry-after parsing', () => {
   assert(parseRetryAfter(new Date(Date.now() + 5000).toUTCString()) > 3000, 'HTTP date');
 });
 
-// ---------- Run (browser page or command line) ----------
+// ---------- Release check (command line only: needs file access) ----------
 
 const inBrowser = typeof document !== 'undefined';
+
+if (!inBrowser) {
+  test('Release: every file reference carries the same version as APP_VERSION', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const root = new URL('../', import.meta.url);
+    const read = (path) => readFileSync(new URL(path, root), 'utf8');
+    const version = read('js/main.js').match(/APP_VERSION = '([^']+)'/)[1];
+    const files = [
+      'index.html', 'tests/index.html', 'tests/tests.js',
+      ...readdirSync(new URL('js/', root)).filter((f) => f.endsWith('.js')).map((f) => `js/${f}`),
+      ...readdirSync(new URL('js/providers/', root)).map((f) => `js/providers/${f}`),
+    ];
+    for (const file of files) {
+      const text = read(file);
+      // Only real references: `from '…'`, `src="…"`, `href="…"` to local .js / .css files.
+      const refs = [...text.matchAll(/(?:from |src=|href=)['"](?!https?:|node:)[^'"]+\.(?:js|css)(\?v=[^'"]*)?['"]/g)];
+      for (const ref of refs) {
+        equal(ref[1], `?v=${version}`, `${file}: reference "${ref[0]}"`);
+      }
+    }
+  });
+}
+
+// ---------- Run (browser page or command line) ----------
+
 const report = (ok, text) => {
   if (inBrowser) {
     const li = document.createElement('li');

@@ -145,6 +145,18 @@ tests/                  tests in the browser or with Node, no framework
 - **A run is a list of steps:** `generate`, plus `classify` if categories are set. Steps can also finish without an API call (exact matches). Later: chains of steps with state.
 - **Providers are adapters** with one function that sends text and returns text, plus a list of models and what parameters they accept. To add a provider, add a file in `js/providers/` and register it in `index.js`. Add its API host to `connect-src` in the Content-Security-Policy.
 
+### Releasing a new version
+
+Browsers keep files from GitHub Pages for up to 10 minutes. So that they never mix old and new files, every reference to a script or stylesheet carries the version, e.g. `js/main.js?v=0.2.1`.
+
+For a new version:
+
+1. Replace the old version everywhere (search for `?v=0.2.1`) and set `APP_VERSION` in `js/main.js` to the same value.
+2. Run `node tests/tests.js`. The test "Release: every file reference carries the same version" fails if a reference was missed.
+3. Optional: create a GitHub release with the same number, so exports (`meta.app_version`) can be traced to the exact code.
+
+If something goes wrong anyway, the page shows a message instead of freezing: "Something went wrong … Reload the page with Ctrl+F5".
+
 ## License
 
 [MIT](LICENSE)

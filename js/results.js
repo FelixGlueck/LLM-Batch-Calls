@@ -3,7 +3,7 @@
 // JSON export: every step as it happened (full detail, raw values).
 // CSV export:  one row per run, the important columns first, for spreadsheets.
 
-import { NA } from './steps.js';
+import { NA } from './steps.js?v=0.2.1';
 
 /** Columns of a step row (JSON export). */
 export const COLUMNS = [

@@ -1,7 +1,7 @@
 // Simple, deterministic statistics on the run summaries. No model involved.
 
-import { NA, normalize } from './steps.js';
-import { isEmptyAnswer } from './results.js';
+import { NA, normalize } from './steps.js?v=0.2.1';
+import { isEmptyAnswer } from './results.js?v=0.2.1';
 
 /**
  * 95 % confidence interval for a share (Wilson score interval).
