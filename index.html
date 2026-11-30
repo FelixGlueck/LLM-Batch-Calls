@@ -18,7 +18,7 @@
 <body>
   <header>
     <h1>LLM Batch Playground</h1>
-    <p class="lead">Send one prompt many times to an LLM. Every call is isolated: no history, no memory. Export the answers as CSV or JSON and do your own statistics.</p>
+    <p class="lead">Send one prompt many times to an LLM. Every call is isolated: no history, no memory. See how the answers are distributed, and export them as CSV or JSON.</p>
   </header>
 
   <main>
@@ -42,18 +42,23 @@
       </section>
 
       <section class="card">
-        <h2>2. Prompt</h2>
+        <h2>2. Prompt and answer categories</h2>
         <label>Prompt
           <textarea id="prompt" rows="4" placeholder="You enter a corridor. Answer only with left or right."></textarea>
         </label>
         <details>
           <summary>System prompt (optional)</summary>
           <textarea id="system" rows="3" aria-label="System prompt"></textarea>
+          <p class="hint">Instructions sent with every call, e.g. a role or answer format.</p>
         </details>
+        <label for="categories">Answer categories (optional)</label>
+        <textarea id="categories" rows="3" placeholder="left&#10;right"></textarea>
+        <p class="hint">One per line. Every answer is sorted into one of them; <strong>n/a</strong> is always added for answers that fit none or are missing.
+          Answers that are exactly a category (e.g. “Left.”) are sorted directly. All others are sorted by a second call to the same model, which counts toward the call limit.</p>
       </section>
 
       <section class="card">
-        <h2>3. Runs</h2>
+        <h2>3. Runs and parameters</h2>
         <label for="runs">Number of runs</label>
         <div class="runs">
           <input type="range" id="runs-range" min="1" max="1000" value="100" aria-label="Number of runs (slider)">
@@ -62,24 +67,36 @@
         <p class="hint" id="runs-hint">1 to 1000 runs per batch. More is not possible.</p>
 
         <div class="grid">
-          <label id="effort-field">Effort
-            <select id="effort"></select>
-          </label>
-          <label id="temperature-field">Temperature
-            <input type="number" id="temperature" min="0" max="1" step="0.1" value="1">
-          </label>
+          <div id="effort-field">
+            <label>Effort
+              <select id="effort"></select>
+            </label>
+            <p class="hint">How much the model thinks before it answers (adaptive thinking).
+              <em>low</em>: fast and cheap, enough for short answers. <em>high</em>: slower, more tokens. It can change the answers, so keep it the same when you compare batches.</p>
+          </div>
+          <div id="temperature-field">
+            <label>Temperature
+              <input type="number" id="temperature" min="0" max="1" step="0.1" value="1">
+            </label>
+            <p class="hint">Randomness when the model picks words. <em>0</em>: almost always the most likely answer. <em>1</em>: more varied. Only some older models accept it.</p>
+          </div>
         </div>
-        <p class="hint" id="param-hint"></p>
 
         <details>
           <summary>Advanced</summary>
           <div class="grid">
-            <label>Parallel requests (1–10)
-              <input type="number" id="concurrency" min="1" max="10" step="1" value="2">
-            </label>
-            <label>Max tokens per answer
-              <input type="number" id="max-tokens" min="16" max="64000" step="1" value="2000">
-            </label>
+            <div>
+              <label>Parallel requests (1–10)
+                <input type="number" id="concurrency" min="1" max="10" step="1" value="2">
+              </label>
+              <p class="hint">Calls at the same time. Higher is faster, but hits the provider's rate limit sooner. Retries happen automatically.</p>
+            </div>
+            <div>
+              <label>Max tokens per answer
+                <input type="number" id="max-tokens" min="16" max="64000" step="1" value="2000">
+              </label>
+              <p class="hint">Upper limit per answer, thinking included. Too low cuts answers off (stop reason <em>max_tokens</em>).</p>
+            </div>
           </div>
         </details>
       </section>
@@ -100,6 +117,16 @@
       </div>
     </section>
 
+    <section class="card" id="stats-card" hidden>
+      <h2>Distribution</h2>
+      <p class="hint" id="stats-note"></p>
+      <div id="chart" class="chart"></div>
+      <p class="hint">The bar is the share of runs. The thin line around its end is the 95&nbsp;% range: if you repeated the batch with the same settings, the share would very likely land there. Fewer runs give a wider range.
+        The distribution shows the model's tendencies for this prompt, not real-world probabilities.</p>
+      <button id="copy-stats">Copy table for Excel</button>
+      <span class="hint" id="copy-status"></span>
+    </section>
+
     <section class="card" id="results-card" hidden>
       <h2>Results</h2>
       <div class="export">
@@ -112,11 +139,11 @@
         </label>
         <button id="export-json">Export JSON</button>
       </div>
-      <p class="hint" id="table-note"></p>
+      <p class="hint">CSV: one row per run, for spreadsheets. JSON: every step in full detail, plus all settings.</p>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Run</th><th>Output</th><th>Stop reason</th><th>Tries</th><th>Time</th><th>Error</th></tr>
+            <tr><th>Run</th><th>Answer</th><th class="cat-col">Category</th><th>Stop reason</th><th>Error</th></tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>

@@ -1,8 +1,8 @@
 # LLM Batch Playground
 
-Send one prompt to an LLM many times, each call fully isolated (no chat history, no memory), and export the answers as CSV or JSON. You do the statistics yourself.
+Send one prompt to an LLM many times, each call fully isolated (no chat history, no memory). Optionally sort the answers into categories you define, see the distribution as a chart, and export everything as CSV or JSON.
 
-Example: *"You enter a corridor. Answer only with left or right."* — 100 times, then count.
+Example: *"You enter a corridor. Answer only with left or right."* — 100 times, categories `left` and `right`, then look at the distribution.
 
 - Runs entirely in your browser. No backend, no database, no cookies, no tracking.
 - Your browser talks to the LLM API directly. Your API key never leaves your browser except in the request to the provider.
@@ -14,27 +14,50 @@ Provider today: **Anthropic (Claude)**. More providers can be added as adapters 
 
 1. Open the app (GitHub Pages link, or run it locally, see below).
 2. Choose provider and model, paste your API key.
-3. Enter the prompt (optionally a system prompt).
+3. Enter the prompt (optionally a system prompt) and, optionally, answer categories.
 4. Set the number of runs (1–1000) with the field or the slider.
 5. Press **Start**. Keep the tab open until the batch ends. Switching to other tabs is fine.
-6. Export the results as **CSV** or **JSON**. This also works after you stopped a batch or it stopped itself: everything finished up to that point is kept.
+6. Watch the **distribution** fill up, copy it into Excel, or export the results as **CSV** or **JSON**. This also works after you stopped a batch or it stopped itself: everything finished up to that point is kept.
 
-### Run locally
+### Hosting and tests
 
-Browsers do not load JavaScript modules from `file://`, so serve the folder with any static web server, for example:
+The app is meant to run on GitHub Pages (Settings → Pages → deploy from `main`, folder `/`). Browsers do not load JavaScript modules from `file://`, so opening `index.html` directly from disk does not work.
 
-```sh
-python -m http.server 8000
-```
+Tests need no API key and make no network calls. Open `…/tests/` on your GitHub Pages site, or run `node tests/tests.js`.
 
-Then open <http://localhost:8000>. Tests: <http://localhost:8000/tests/>.
+## Answer categories
+
+Write one category per line, e.g. `left` and `right`. Each run then gets exactly one category. **`n/a` is always added**, even if you do not write it: it collects answers that fit no category, missing answers and failed runs.
+
+How an answer is sorted (column `category_method`):
+
+| Method | When | API call |
+|---|---|---|
+| `exact` | The answer is a category, ignoring case, spaces, punctuation and markdown (`"**Left.**"` → `left`). | No |
+| `llm` | Otherwise the same model sorts it, with effort `low` and temperature `0` where the model accepts it, as predictable as the model allows. | Yes |
+| `llm_unmatched` | The model replied with something that is not a category → `n/a`. Its reply stays visible in the JSON. | Yes |
+| `no_answer` | The model returned no text → `n/a`. | No |
+| `error` | The run failed → `n/a`. | – |
+| `not_sorted` | The batch stopped before the answer was sorted → `n/a`. | – |
+
+Sorting calls count toward the call limit. With categories, a run needs one or two calls.
+
+Sorting with the same model that answered is a simplification: the model judges its own answers. For short, clear categories this matters little. If you want to check, compare a sample of `answer` and `category` in the CSV.
+
+## Distribution
+
+The chart counts the runs per category (or, without categories, per identical answer, ignoring case and punctuation; the 10 most frequent are shown, the rest as "Other").
+
+Each bar shows the share of runs. The thin line is the **95 % range** (Wilson confidence interval): if you repeated the batch with the same settings, the share would very likely land in it. With 20 runs the range is wide, with 500 it is narrow. If the ranges of two categories overlap a lot, the difference between them may be chance.
+
+**Copy table for Excel** puts category, count, share and range on the clipboard, ready to paste into a spreadsheet.
 
 ## Settings
 
 | Setting | Meaning |
 |---|---|
 | Runs | How many isolated calls to make. 1 to 1000. |
-| Effort | How much the model thinks before answering (`low`, `medium`, `high`). Current Claude models only offer this knob. Default `low`: short answers rarely need more, and it is faster and cheaper. |
+| Effort | How much the model thinks before answering (`low`, `medium`, `high`), also called adaptive thinking. It replaces the older "extended thinking" settings. Current Claude models only offer this knob. Default `low`: short answers rarely need more, and it is faster and cheaper. It can change the answers, so keep it the same when you compare batches. |
 | Temperature | Only shown for models that accept it (older Claude models). Current Claude models reject it and always sample at their default. |
 | Parallel requests | Requests at the same time, 1 to 10 (default 2). Higher is faster, but hits rate limits sooner. |
 | Max tokens per answer | Upper limit per answer (default 2000). Thinking counts against it, so do not set it too low. Answers that hit the limit get `stop_reason = max_tokens`. |
@@ -47,7 +70,7 @@ These limits are fixed in the code ([`js/runner.js`](js/runner.js)) and checked 
 |---|---|---|
 | Runs per batch | 1000 | Protects against typos like 10000. |
 | Parallel requests | 10 | Protects against flooding the API and your rate limit. |
-| API calls per batch | 1000, **retries included** | The real cost limit. If it is reached, the batch stops and keeps all results so far. With 1000 runs, every retry means one run less. |
+| API calls per batch | 1000, **retries and sorting calls included** | The real cost limit. If it is reached, the batch stops and keeps all results so far. With 1000 runs, every retry means one run less; with categories, at least about 500 runs fit. |
 | Failures in a row | 10 | Stops a batch that cannot succeed (for example: no credit left). |
 | Attempts per step | 5 | One try plus up to 4 retries. |
 
@@ -57,28 +80,31 @@ Retries happen for rate limits (429), overload (529), server errors (5xx) and ne
 
 ## Results format
 
-One row per step. Stage 1 has one step per run, so one row per run.
+The table on the page shows one line per run, sorted by run number. Runs that answer faster appear first and the others fill the gaps as they finish.
+
+### CSV: one row per run, for spreadsheets
 
 | Column | Meaning |
 |---|---|
-| `batch_id` | Unique ID of the batch. Lets you merge several exports. |
 | `run_id` | Run number, 1 to n. |
-| `step_id`, `step_type` | Step within the run. Stage 1: always `1`, `generate`. |
-| `provider`, `model` | |
-| `temperature`, `effort`, `max_tokens` | Parameters actually sent. Empty (`null`) means: not sent. |
-| `system`, `input`, `output` | System prompt, prompt and answer. |
-| `stop_reason` | `end_turn` (normal), `max_tokens` (cut off), `refusal` (model declined). Count refusals separately, not as "unclear". |
-| `attempts` | API calls for this step, retries included. |
-| `latency_ms` | Duration of the final attempt. |
-| `input_tokens`, `output_tokens` | Token usage, for cost checks. |
-| `timestamp` | When the step finished, ISO 8601, UTC. |
+| `answer` | The model's answer. **`n/a`** if it returned no text (see `stop_reason`). |
+| `category`, `category_method` | Only with categories. See [Answer categories](#answer-categories). |
+| `stop_reason` | `end_turn` (normal), `max_tokens` (cut off), `refusal` (model declined). Empty answers usually come from one of the last two. |
 | `error` | Empty on success. |
+| `model`, `effort`, `temperature` | Parameters actually sent. Empty means: not sent. |
+| `prompt`, `system` | What was sent. |
+| `attempts`, `latency_ms` | API calls for the answer (retries included) and the duration of the final attempt. |
+| `input_tokens`, `output_tokens` | Tokens of all steps of the run, for cost checks. |
+| `timestamp` | When the answer arrived, ISO 8601, UTC. |
+| `batch_id` | Unique ID of the batch. Lets you merge several exports. |
 
-**JSON** contains `meta` (app version, all settings of the batch, start and end time, stop reason, totals, limits) and `rows`. It never contains your API key.
+RFC 4180, UTF-8 with BOM (so Excel shows special characters correctly). Separator: comma, or semicolon for Excel with German settings. Text cells starting with `=`, `+`, `-` or `@` get a leading `'`, so spreadsheet apps do not run an LLM answer as a formula.
 
-**CSV** follows RFC 4180, UTF-8 with BOM (so Excel shows special characters correctly). Separator: comma, or semicolon for Excel with German settings. Text cells starting with `=`, `+`, `-` or `@` get a leading `'`, so spreadsheet apps do not run an LLM answer as a formula. The JSON export always contains the unchanged text.
+### JSON: every step in full detail
 
-Unfinished runs are not exported: if you stop a batch, requests in flight are cancelled and do not appear as rows.
+`meta` (app version, all settings including categories, start and end time, stop reason, totals, limits) and `rows`: one row per step (`generate`, and `classify` if categories are set) with `step_id`, `step_type`, `input` and the raw `output` of each call, plus the columns above. Values are raw: a missing answer is `""`, not `n/a`. It never contains your API key.
+
+Unfinished runs are not exported: if you stop a batch, requests in flight are cancelled and do not appear.
 
 ## Security
 
@@ -109,13 +135,14 @@ css/style.css
 js/main.js              connects the page to the logic
 js/runner.js            worker pool, limits, retries, abort
 js/steps.js             what one run does (a list of steps)
-js/results.js           result rows, CSV and JSON export
+js/results.js           result rows, run summaries, CSV and JSON export
+js/stats.js             distribution and 95 % ranges
 js/providers/index.js   list of providers
 js/providers/anthropic.js
-tests/                  tests in the browser, no framework
+tests/                  tests in the browser or with Node, no framework
 ```
 
-- **A run is a list of steps.** Today it is one step (`generate`). Planned: a second step that sorts each answer into categories you define, with a simple count. Later: chains of steps with state.
+- **A run is a list of steps:** `generate`, plus `classify` if categories are set. Steps can also finish without an API call (exact matches). Later: chains of steps with state.
 - **Providers are adapters** with one function that sends text and returns text, plus a list of models and what parameters they accept. To add a provider, add a file in `js/providers/` and register it in `index.js`. Add its API host to `connect-src` in the Content-Security-Policy.
 
 ## License
