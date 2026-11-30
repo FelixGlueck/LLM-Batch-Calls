@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!--
+    Security: scripts and styles only from this site, network requests only to the
+    LLM APIs. Even injected code could not send your key anywhere else.
+  -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.anthropic.com https://api.mistral.ai; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>LLM Batch Playground</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <header>
+    <h1>LLM Batch Playground</h1>
+    <p class="lead">Send one prompt many times to an LLM. Every call is isolated: no history, no memory. Export the answers as CSV or JSON and do your own statistics.</p>
+  </header>
+
+  <main>
+    <fieldset id="settings">
+      <section class="card">
+        <h2>1. Model</h2>
+        <div class="grid">
+          <label>Provider
+            <select id="provider"></select>
+          </label>
+          <label>Model
+            <select id="model"></select>
+          </label>
+        </div>
+        <label>API key
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="hint">Kept in memory only and sent only to <code id="provider-host"></code>. Never stored, never sent anywhere else.
+          Use a key with a spending limit: <a id="key-link" target="_blank" rel="noopener noreferrer">create one</a>.</p>
+        <label class="check"><input type="checkbox" id="clear-key" checked> Clear the key when the batch ends</label>
+      </section>
+
+      <section class="card">
+        <h2>2. Prompt</h2>
+        <label>Prompt
+          <textarea id="prompt" rows="4" placeholder="You enter a corridor. Answer only with left or right."></textarea>
+        </label>
+        <details>
+          <summary>System prompt (optional)</summary>
+          <textarea id="system" rows="3" aria-label="System prompt"></textarea>
+        </details>
+      </section>
+
+      <section class="card">
+        <h2>3. Runs</h2>
+        <label for="runs">Number of runs</label>
+        <div class="runs">
+          <input type="range" id="runs-range" min="1" max="1000" value="100" aria-label="Number of runs (slider)">
+          <input type="number" id="runs" min="1" max="1000" step="1" value="100">
+        </div>
+        <p class="hint" id="runs-hint">1 to 1000 runs per batch. More is not possible.</p>
+
+        <div class="grid">
+          <label id="effort-field">Effort
+            <select id="effort"></select>
+          </label>
+          <label id="temperature-field">Temperature
+            <input type="number" id="temperature" min="0" max="1" step="0.1" value="1">
+          </label>
+        </div>
+        <p class="hint" id="param-hint"></p>
+
+        <details>
+          <summary>Advanced</summary>
+          <div class="grid">
+            <label>Parallel requests (1–10)
+              <input type="number" id="concurrency" min="1" max="10" step="1" value="2">
+            </label>
+            <label>Max tokens per answer
+              <input type="number" id="max-tokens" min="16" max="64000" step="1" value="2000">
+            </label>
+          </div>
+        </details>
+      </section>
+    </fieldset>
+
+    <section class="card">
+      <p id="estimate"></p>
+      <p class="notice">Keep this tab open while the batch runs. Closing or reloading it ends the batch, and results you have not exported are lost. Switching to another tab is fine.</p>
+      <p class="error" id="form-error" hidden></p>
+      <div class="buttons">
+        <button id="start" class="primary">Start</button>
+        <button id="stop" disabled>Stop</button>
+      </div>
+      <div id="status" hidden>
+        <progress id="progress" max="100" value="0"></progress>
+        <p id="status-line"></p>
+        <p id="stop-message"></p>
+      </div>
+    </section>
+
+    <section class="card" id="results-card" hidden>
+      <h2>Results</h2>
+      <div class="export">
+        <button id="export-csv">Export CSV</button>
+        <label class="inline">Separator
+          <select id="csv-delimiter">
+            <option value=",">Comma (R, Python, most tools)</option>
+            <option value=";">Semicolon (Excel with German settings)</option>
+          </select>
+        </label>
+        <button id="export-json">Export JSON</button>
+      </div>
+      <p class="hint" id="table-note"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Run</th><th>Output</th><th>Stop reason</th><th>Tries</th><th>Time</th><th>Error</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>No backend, no cookies, no tracking. Plain HTML, CSS and JavaScript: read the source in a few minutes.</p>
+  </footer>
+</body>
+</html>
